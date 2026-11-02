@@ -297,13 +297,26 @@ fn extract_fmspc_and_ca_with<C: Config>(pem_chain: &str) -> Result<(String, &'st
 /// that a future `reqwest` major bump is an internal change. Callers
 /// who need a custom HTTP stack implement [`HttpClient`] on their own
 /// type and pass it to [`CollateralClient::new`].
+///
+/// `system_dns` swaps the async hickory resolver for the system one. iOS
+/// always uses the system resolver: it has no `/etc/resolv.conf`, so
+/// hickory would silently fall back to public DNS.
 #[cfg(feature = "reqwest")]
-pub(crate) fn default_http_client() -> Result<reqwest::Client> {
+pub(crate) fn default_http_client(system_dns: bool) -> Result<reqwest::Client> {
     let builder = reqwest::Client::builder();
     #[cfg(not(feature = "js"))]
-    let builder = builder
-        .timeout(Duration::from_secs(180))
-        .pool_idle_timeout(Duration::from_secs(30));
+    let builder = {
+        let builder = builder
+            .timeout(Duration::from_secs(180))
+            .pool_idle_timeout(Duration::from_secs(30));
+        if system_dns || cfg!(target_os = "ios") {
+            builder.no_hickory_dns()
+        } else {
+            builder
+        }
+    };
+    #[cfg(feature = "js")]
+    let _ = system_dns;
     Ok(builder.build()?)
 }
 
@@ -599,6 +612,17 @@ impl<C: Config, H: HttpClient> CollateralClient<C, H> {
 }
 
 #[cfg(feature = "reqwest")]
+impl<C: Config> CollateralClient<C, ReqwestHttp> {
+    /// Rebuild the default HTTP client to resolve hosts with the system
+    /// resolver instead of the async hickory one. Unlike a Cargo feature,
+    /// this cannot be overridden by other crates in the dependency graph.
+    pub fn with_system_dns(mut self) -> Result<Self> {
+        self.http = ReqwestHttp::new(default_http_client(true)?);
+        Ok(self)
+    }
+}
+
+#[cfg(feature = "reqwest")]
 impl CollateralClient<DefaultConfig, ReqwestHttp> {
     /// Convenience constructor: build a default `reqwest`-backed
     /// transport (180s timeout on non-`js` targets) and pair it with
@@ -609,7 +633,7 @@ impl CollateralClient<DefaultConfig, ReqwestHttp> {
     /// [`CollateralClient::new`].
     pub fn with_default_http(pccs_url: impl Into<String>) -> Result<Self> {
         Ok(Self::new(
-            ReqwestHttp::new(default_http_client()?),
+            ReqwestHttp::new(default_http_client(false)?),
             pccs_url,
         ))
     }
