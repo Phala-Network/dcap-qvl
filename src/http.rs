@@ -18,7 +18,9 @@
 //! headers, and the response body.
 
 use alloc::collections::BTreeMap;
-use alloc::string::{String, ToString};
+use alloc::string::String;
+#[cfg(feature = "reqwest")]
+use alloc::string::ToString;
 use alloc::vec::Vec;
 use anyhow::Result;
 
