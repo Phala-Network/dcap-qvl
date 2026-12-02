@@ -71,8 +71,10 @@
 //! ```
 //!
 //! `no_std` builds are supported by disabling default features. The `report`
-//! feature pulls in the async PCCS collateral client (`reqwest` + `tokio`); drop
-//! it for offline verification on size-constrained targets.
+//! feature pulls in the async PCCS collateral client; drop it for offline
+//! verification on size-constrained targets. Its default `reqwest` transport is
+//! behind the `reqwest` feature; disable it and pass your own
+//! [`http::HttpClient`] to `CollateralClient::new` to avoid the rustls stack.
 //!
 //! # On-chain gas
 //!

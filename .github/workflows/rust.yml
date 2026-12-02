@@ -275,7 +275,7 @@ jobs:
         run: rustup target add thumbv7em-none-eabihf
       - name: Clippy std builds without default features
         run: |
-          for features in std std,ring std,default-x509 std,rustcrypto,default-x509 \
+          for features in std std,ring std,default-x509 std,rustcrypto,default-x509 report,ring \
               std,danger-allow-tcb-override; do
             echo "::group::features: '$features'"
             cargo clippy --no-default-features --features "$features" -- -D warnings

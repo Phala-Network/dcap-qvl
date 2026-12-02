@@ -13,11 +13,14 @@ use x509_cert::{
 };
 
 use crate::config::{Config, ParsedCert, X509Codec};
+#[cfg(any(feature = "reqwest", test))]
 use crate::configs::DefaultConfig;
 use crate::constants::{
     PCK_ID_ENCRYPTED_PPID_2048, PCK_ID_ENCRYPTED_PPID_3072, PCK_ID_PCK_CERT_CHAIN,
 };
-use crate::http::{HttpClient, HttpResponse, ReqwestHttp};
+#[cfg(feature = "reqwest")]
+use crate::http::ReqwestHttp;
+use crate::http::{HttpClient, HttpResponse};
 use crate::quote::{EncryptedPpidParams, Quote};
 use crate::QuoteCollateralV3;
 
@@ -35,7 +38,7 @@ struct QeIdentityResponse {
     signature: String,
 }
 
-#[cfg(not(feature = "js"))]
+#[cfg(all(feature = "reqwest", not(feature = "js")))]
 use core::time::Duration;
 
 /// Default PCCS URL (Phala Network's PCCS server).
@@ -294,6 +297,7 @@ fn extract_fmspc_and_ca_with<C: Config>(pem_chain: &str) -> Result<(String, &'st
 /// that a future `reqwest` major bump is an internal change. Callers
 /// who need a custom HTTP stack implement [`HttpClient`] on their own
 /// type and pass it to [`CollateralClient::new`].
+#[cfg(feature = "reqwest")]
 pub(crate) fn default_http_client() -> Result<reqwest::Client> {
     let builder = reqwest::Client::builder();
     #[cfg(not(feature = "js"))]
@@ -368,7 +372,12 @@ async fn get_pck_chain<H: HttpClient>(client: &H, pccs_url: &str, quote: &Quote)
 ///
 /// let client = CollateralClient::<_, MyHttp>::new(MyHttp { /* … */ }, "https://pccs.local");
 /// ```
-pub struct CollateralClient<C: Config = DefaultConfig, H: HttpClient = ReqwestHttp> {
+pub struct CollateralClient<
+    #[cfg(feature = "reqwest")] C: Config = DefaultConfig,
+    #[cfg(feature = "reqwest")] H: HttpClient = ReqwestHttp,
+    #[cfg(not(feature = "reqwest"))] C: Config,
+    #[cfg(not(feature = "reqwest"))] H: HttpClient,
+> {
     http: H,
     pccs_url: String,
     evaluation_data_set: TcbEvaluationDataSet,
@@ -589,6 +598,7 @@ impl<C: Config, H: HttpClient> CollateralClient<C, H> {
     }
 }
 
+#[cfg(feature = "reqwest")]
 impl CollateralClient<DefaultConfig, ReqwestHttp> {
     /// Convenience constructor: build a default `reqwest`-backed
     /// transport (180s timeout on non-`js` targets) and pair it with
