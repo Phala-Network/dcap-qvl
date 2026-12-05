@@ -165,7 +165,6 @@ jobs:
     with:
       tag: ${{ needs.create-release.outputs.tag }}
       release: true
-    secrets: inherit
 
   publish-release:
     name: Publish Release
