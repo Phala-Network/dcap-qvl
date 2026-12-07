@@ -68,6 +68,16 @@ class QuoteVerifier {
     }
 }
 
+// The signature must be verified over, and the policy parsed from, the same
+// string: a non-string value can make the two read different contents.
+function collateralJson(collateral, field) {
+    const json = collateral[field];
+    if (typeof json !== 'string') {
+        throw new Error(`Invalid collateral: ${field} must be a string`);
+    }
+    return json;
+}
+
 function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false, allowServiceTd = false) {
     const now = new Date(nowSecs * 1000);
 
@@ -97,24 +107,6 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
     // Check attestation key type
     if (quote.header.attestationKeyType !== ATTESTATION_KEY_TYPE_ECDSA256_WITH_P256_CURVE) {
         throw new Error('Unsupported DCAP attestation key type');
-    }
-
-    // Parse TCB info
-    let tcbInfo;
-    try {
-        tcbInfo = TcbInfo.fromJSON(collateral.tcb_info);
-    } catch (e) {
-        throw new Error('Failed to decode TcbInfo', { cause: e });
-    }
-
-    // Check TCB info validity window
-    const issueDate = new Date(tcbInfo.issueDate);
-    if (nowSecs < issueDate.getTime() / 1000) {
-        throw new Error('TCBInfo issue date is in the future');
-    }
-    const nextUpdate = new Date(tcbInfo.nextUpdate);
-    if (nowSecs > nextUpdate.getTime() / 1000) {
-        throw new Error('TCBInfo expired');
     }
 
     // Prepare CRLs (convert from hex if needed)
@@ -150,6 +142,7 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
     }
 
     // Verify TCB info signature
+    const tcbInfoJson = collateralJson(collateral, 'tcb_info');
     const tcbInfoSig = typeof collateral.tcb_info_signature === 'string'
         ? Buffer.from(collateral.tcb_info_signature, 'hex')
         : Buffer.from(collateral.tcb_info_signature);
@@ -157,29 +150,29 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
     try {
         verifyEcdsaSignature(
             tcbLeafCerts[0],
-            Buffer.from(collateral.tcb_info, 'utf-8'),
+            Buffer.from(tcbInfoJson, 'utf-8'),
             tcbInfoSignatureDer
         );
     } catch (e) {
         throw new Error('Signature is invalid for tcb_info');
     }
 
-    // Step 2: Verify QE Identity signature
-    let qeIdentity;
+    // Parse TCB info
+    let tcbInfo;
     try {
-        qeIdentity = QeIdentity.fromJSON(collateral.qe_identity);
+        tcbInfo = TcbInfo.fromJSON(tcbInfoJson);
     } catch (e) {
-        throw new Error('Failed to decode QeIdentity', { cause: e });
+        throw new Error('Failed to decode TcbInfo', { cause: e });
     }
 
-    // Check QE Identity validity window
-    const qeIssueDate = new Date(qeIdentity.issueDate);
-    if (nowSecs < qeIssueDate.getTime() / 1000) {
-        throw new Error('QE Identity issue date is in the future');
+    // Check TCB info validity window
+    const issueDate = new Date(tcbInfo.issueDate);
+    if (nowSecs < issueDate.getTime() / 1000) {
+        throw new Error('TCBInfo issue date is in the future');
     }
-    const qeIdentityNextUpdate = new Date(qeIdentity.nextUpdate);
-    if (nowSecs > qeIdentityNextUpdate.getTime() / 1000) {
-        throw new Error('QE Identity expired');
+    const nextUpdate = new Date(tcbInfo.nextUpdate);
+    if (nowSecs > nextUpdate.getTime() / 1000) {
+        throw new Error('TCBInfo expired');
     }
 
     // Verify QE Identity certificate chain
@@ -200,6 +193,7 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
     }
 
     // Verify QE Identity signature
+    const qeIdentityJson = collateralJson(collateral, 'qe_identity');
     const qeIdSig = typeof collateral.qe_identity_signature === 'string'
         ? Buffer.from(collateral.qe_identity_signature, 'hex')
         : Buffer.from(collateral.qe_identity_signature);
@@ -207,11 +201,29 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
     try {
         verifyEcdsaSignature(
             qeIdCerts[0],
-            Buffer.from(collateral.qe_identity, 'utf-8'),
+            Buffer.from(qeIdentityJson, 'utf-8'),
             qeIdSignatureDer
         );
     } catch (e) {
         throw new Error('Signature is invalid for qe_identity');
+    }
+
+    // Parse QE Identity
+    let qeIdentity;
+    try {
+        qeIdentity = QeIdentity.fromJSON(qeIdentityJson);
+    } catch (e) {
+        throw new Error('Failed to decode QeIdentity', { cause: e });
+    }
+
+    // Check QE Identity validity window
+    const qeIssueDate = new Date(qeIdentity.issueDate);
+    if (nowSecs < qeIssueDate.getTime() / 1000) {
+        throw new Error('QE Identity issue date is in the future');
+    }
+    const qeIdentityNextUpdate = new Date(qeIdentity.nextUpdate);
+    if (nowSecs > qeIdentityNextUpdate.getTime() / 1000) {
+        throw new Error('QE Identity expired');
     }
 
     const expectedQeId = quote.header.teeType === TEE_TYPE_TDX ? 'TD_QE' : 'QE';
