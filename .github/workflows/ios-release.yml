@@ -1,13 +1,28 @@
 name: Release iOS Swift Package
 
-# Fires on the unified release tag (e.g. v0.6.0) — the same tag that releases
-# the Rust crate / npm / Android. Builds the XCFramework, attaches it to the
-# GitHub Release, and pushes the matching version to the dcap-qvl-swift
-# distribution repo with the checksum filled in.
+# Called by release.yml for the unified release tag (e.g. v0.6.0): builds the
+# XCFramework and attaches it to the release while it is still a draft.
+# release.yml publishes the release and then pushes the matching version to
+# the dcap-qvl-swift distribution repo. Run it by hand for a dry run.
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.6.0)"
+        required: true
+        type: string
+      release:
+        description: "Attach the XCFramework to the draft release"
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      version:
+        description: "SwiftPM version (tag without the leading v)"
+        value: ${{ jobs.release-swift.outputs.version }}
+      checksum:
+        description: "SwiftPM checksum of DcapQvlFFI.xcframework.zip"
+        value: ${{ jobs.release-swift.outputs.checksum }}
   workflow_dispatch:
     inputs:
       tag:
@@ -28,8 +43,12 @@ env:
 
 jobs:
   release-swift:
-    name: Build XCFramework + publish Swift package
+    name: Build XCFramework + attach to the release
     runs-on: macos-14
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+      checksum: ${{ steps.pkg.outputs.checksum }}
     permissions:
       contents: write # gh release view, create and upload
     steps:
@@ -42,11 +61,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="${GITHUB_REF_NAME}"
-          fi
+          TAG="${{ inputs.tag }}"
           VERSION="${TAG#v}"            # strip leading v → SwiftPM semver
           echo "tag=$TAG"         >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -72,8 +87,8 @@ jobs:
           echo "Checksum: $CHECKSUM"
           ls -lh DcapQvlFFI.xcframework.zip
 
-      - name: Attach XCFramework to the GitHub Release
-        if: github.event_name == 'push'
+      - name: Attach XCFramework to the draft release
+        if: inputs.release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.ver.outputs.tag }}
@@ -81,87 +96,37 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The `release.yml` workflow owns release creation (via
-          # `gh release create`, which errors if the release already
-          # exists). To avoid a race on the shared `v*` tag, wait for that
-          # release to appear, then only upload — never create it here.
-          for i in $(seq 1 30); do
-            if gh release view "$TAG" >/dev/null 2>&1; then break; fi
-            echo "Waiting for release $TAG to be created… ($i/30)"
-            sleep 10
-          done
-          # Fallback: if release.yml didn't run (e.g. a non-v tag), create it.
-          gh release view "$TAG" >/dev/null 2>&1 \
-            || gh release create "$TAG" --title "$TAG" --notes "Automated release. iOS XCFramework attached." --verify-tag
+          # release.yml creates the draft release before calling this
+          # workflow and publishes it after this upload.
           gh release upload "$TAG" DcapQvlFFI.xcframework.zip --clobber
 
-      # ----- Push the rendered package to the dcap-qvl-swift satellite -----
-      # Requires a SWIFT_REPO_TOKEN secret (a PAT / fine-grained token with
-      # contents:write on Phala-Network/dcap-qvl-swift). Without it, the build
-      # + checksum still run; only this push is skipped.
+      - name: Keep the generated Swift source for the satellite push
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: dcap-qvl-swift-source
+          path: dcap-qvl-mobile/ios/Sources/DcapQvl/DcapQvl.swift
+          if-no-files-found: error
+
+  # Dry run only: release.yml pushes the satellite itself, after publishing.
+  satellite:
+    name: Push dcap-qvl-swift (dry run)
+    needs: release-swift
+    if: github.event_name == 'workflow_dispatch' && inputs.push_satellite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: dcap-qvl-swift-source
+          path: swift-source
       - name: Publish to dcap-qvl-swift
-        if: |
-          (github.event_name == 'push') ||
-          (github.event_name == 'workflow_dispatch' && github.event.inputs.push_satellite == 'true')
         env:
           SWIFT_REPO_SSH_KEY: ${{ secrets.SWIFT_REPO_SSH_KEY }}
-          TAG: ${{ steps.ver.outputs.tag }}
-          VERSION: ${{ steps.ver.outputs.version }}
-          CHECKSUM: ${{ steps.pkg.outputs.checksum }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -z "${SWIFT_REPO_SSH_KEY:-}" ]]; then
-            echo "::warning::SWIFT_REPO_SSH_KEY not set — skipping satellite push. Build + checksum succeeded."
-            exit 0
-          fi
-          URL="https://github.com/Phala-Network/dcap-qvl/releases/download/${TAG}/DcapQvlFFI.xcframework.zip"
-
-          # Auth via the write-enabled deploy key on dcap-qvl-swift (scoped to
-          # that one repo — no user-level PAT).
-          mkdir -p ~/.ssh
-          printf '%s\n' "$SWIFT_REPO_SSH_KEY" > ~/.ssh/swift_deploy
-          chmod 600 ~/.ssh/swift_deploy
-          export GIT_SSH_COMMAND="ssh -i ~/.ssh/swift_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-
-          git clone "git@github.com:${SATELLITE_REPO}.git" sat
-          cd sat
-          git config user.name  "phala-release-bot"
-          git config user.email "dev@phala.com"
-
-          # Replace the generated Swift sources.
-          rm -rf Sources/DcapQvl
-          mkdir -p Sources/DcapQvl
-          cp "$GITHUB_WORKSPACE/dcap-qvl-mobile/ios/Sources/DcapQvl/DcapQvl.swift" Sources/DcapQvl/DcapQvl.swift
-
-          # Render the release manifest with the remote binary target.
-          cat > Package.swift <<EOF
-          // swift-tools-version:5.7
-          import PackageDescription
-
-          let package = Package(
-              name: "DcapQvl",
-              platforms: [
-                  .iOS(.v13),
-                  .macOS(.v11),
-              ],
-              products: [
-                  .library(name: "DcapQvl", targets: ["DcapQvl"]),
-              ],
-              targets: [
-                  .binaryTarget(
-                      name: "DcapQvlFFI",
-                      url: "${URL}",
-                      checksum: "${CHECKSUM}"
-                  ),
-                  .target(name: "DcapQvl", dependencies: ["DcapQvlFFI"], path: "Sources/DcapQvl"),
-              ]
-          )
-          EOF
-
-          git add -A
-          git commit -m "release: ${VERSION} (DcapQvlFFI.xcframework ${CHECKSUM})"
-          git tag "${VERSION}"
-          git push origin HEAD:master
-          git push origin "${VERSION}"
-          echo "Pushed ${SATELLITE_REPO}@${VERSION}"
+          SATELLITE_REPO: ${{ env.SATELLITE_REPO }}
+          TAG: ${{ needs.release-swift.outputs.tag }}
+          VERSION: ${{ needs.release-swift.outputs.version }}
+          CHECKSUM: ${{ needs.release-swift.outputs.checksum }}
+          SWIFT_SOURCE: swift-source/DcapQvl.swift
+        run: ./dcap-qvl-mobile/scripts/push_swift_satellite.sh
