@@ -91,7 +91,7 @@ function collateralBytes(collateral, field, encoding) {
     throw new Error(`Invalid collateral: ${field} must be a string or byte array`);
 }
 
-const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 
 function parseDateSecs(value, field) {
     const ms = RFC3339.test(value) ? Date.parse(value) : NaN;
@@ -253,7 +253,7 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
 
     // Extract PCK certificate chain - prefer collateral, fall back to quote
     let qeCertificationCerts;
-    if (collateral.pck_certificate_chain) {
+    if (collateral.pck_certificate_chain != null) {
         // Use certificate chain from collateral (supports cert_type 3/5)
         qeCertificationCerts = utils.extractCerts(collateralBytes(collateral, 'pck_certificate_chain', 'utf-8'));
         if (qeCertificationCerts.length === 0) {
@@ -264,7 +264,7 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
         if (certificationData.certType !== PCK_CERT_CHAIN) {
             throw new Error(`Unsupported DCAP PCK cert format: ${certificationData.certType}. Use get_collateral() to fetch PCK certificate.`);
         }
-        qeCertificationCerts = utils.extractCerts(certificationData.body);
+        qeCertificationCerts = utils.extractCerts(new TextDecoder('utf-8', { fatal: true }).decode(certificationData.body));
         if (qeCertificationCerts.length === 0) {
             throw new Error('Failed to extract PCK certificates from quote');
         }
