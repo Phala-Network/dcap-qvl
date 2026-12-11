@@ -1,16 +1,8 @@
 use alloc::string::{String, ToString};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use core::marker::PhantomData;
-use der::Decode as DerDecode;
 use scale::Decode;
 use serde::Deserialize;
-use x509_cert::{
-    ext::pkix::{
-        name::{DistributionPointName, GeneralName},
-        CrlDistributionPoints,
-    },
-    Certificate,
-};
 
 use crate::config::{Config, ParsedCert, X509Codec};
 #[cfg(any(feature = "reqwest", test))]
@@ -49,6 +41,10 @@ pub const PHALA_PCCS_URL: &str = "https://pccs.phala.network";
 /// Intel's official PCS (Provisioning Certification Service) URL.
 /// Pass this to [`CollateralClient::with_default_http`] to fetch directly from Intel.
 pub const INTEL_PCS_URL: &str = "https://api.trustedservices.intel.com";
+
+/// CRL distribution point of the Intel SGX Root CA.
+const INTEL_ROOT_CA_CRL_URL: &str =
+    "https://certificates.trustedservices.intel.com/IntelSGXRootCA.der";
 
 /// Which TCB evaluation data set the PCS should serve.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -145,49 +141,6 @@ fn get_header(response: &HttpResponse, name: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("Missing {name}"))?;
     let value = urlencoding::decode(value)?;
     Ok(value.into_owned())
-}
-
-/// Extracts the CRL Distribution Point URL from a certificate.
-///
-/// This function parses the certificate and looks for the CRL Distribution Points extension (OID 2.5.29.31).
-/// It then extracts the first URL found in the extension's FullName field.
-///
-/// # Arguments
-/// * `cert_der` - The DER-encoded certificate bytes
-///
-/// # Returns
-/// * `Ok(Some(String))` - The CRL distribution point URL if found
-/// * `Ok(None)` - If no CRL distribution point was found in the certificate
-/// * `Err(_)` - If there was an error parsing the certificate or the extension
-fn extract_crl_url(cert_der: &[u8]) -> Result<Option<String>> {
-    let cert: Certificate = DerDecode::from_der(cert_der).context("Failed to parse certificate")?;
-
-    let Some(extensions) = &cert.tbs_certificate().extensions() else {
-        return Ok(None);
-    };
-    for ext in extensions.iter() {
-        if ext.extn_id.to_string() != "2.5.29.31" {
-            continue;
-        }
-        let crl_dist_points: CrlDistributionPoints = DerDecode::from_der(ext.extn_value.as_bytes())
-            .context("Failed to parse CRL Distribution Points")?;
-
-        for dist_point in crl_dist_points.0.iter() {
-            let Some(dist_point_name) = &dist_point.distribution_point else {
-                continue;
-            };
-            let DistributionPointName::FullName(general_names) = dist_point_name else {
-                continue;
-            };
-            for general_name in general_names.iter() {
-                let GeneralName::UniformResourceIdentifier(uri) = general_name else {
-                    continue;
-                };
-                return Ok(Some(uri.to_string()));
-            }
-        }
-    }
-    Ok(None)
 }
 
 /// Fetch PCK certificate from PCCS using encrypted PPID parameters.
@@ -548,18 +501,7 @@ impl<C: Config, H: HttpClient> CollateralClient<C, H> {
         }
         let root_ca_crl = match root_ca_crl {
             Some(crl) => crl,
-            None => {
-                let certs = crate::utils::extract_certs(qe_identity_issuer_chain.as_bytes())
-                    .context("Failed to extract certificates from QE identity issuer chain")?;
-                let root_cert_der = certs
-                    .last()
-                    .context("No certificate found in QE identity issuer chain")?;
-                let crl_url = extract_crl_url(root_cert_der)?;
-                let Some(url) = crl_url else {
-                    bail!("Could not find CRL distribution point in root certificate");
-                };
-                http_get(client, &url).await?
-            }
+            None => http_get(client, INTEL_ROOT_CA_CRL_URL).await?,
         };
 
         let tcb_info_resp: TcbInfoResponse =

@@ -15,6 +15,9 @@ import (
 
 const httpTimeout = 180 * time.Second
 
+// intelRootCACRLURL is the CRL distribution point of the Intel SGX Root CA.
+const intelRootCACRLURL = "https://certificates.trustedservices.intel.com/IntelSGXRootCA.der"
+
 // pcsEndpoints constructs PCCS/PCS API URLs.
 type pcsEndpoints struct {
 	baseURL string
@@ -84,18 +87,6 @@ func httpGet(client *http.Client, reqURL string) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 
-// extractCRLURL extracts the CRL Distribution Point URL from a DER certificate.
-func extractCRLURL(certDER []byte) (string, error) {
-	cert, err := x509.ParseCertificate(certDER)
-	if err != nil {
-		return "", fmt.Errorf("failed to parse certificate: %w", err)
-	}
-	if len(cert.CRLDistributionPoints) > 0 {
-		return cert.CRLDistributionPoints[0], nil
-	}
-	return "", fmt.Errorf("no CRL distribution point found")
-}
-
 // extractFMSPCAndCA extracts FMSPC and CA type from a PEM certificate chain.
 func extractFMSPCAndCA(pemChain string) (fmspc string, ca string, err error) {
 	ext, err := ParsePCKExtensionFromPEM([]byte(pemChain))
@@ -120,23 +111,6 @@ func extractFMSPCAndCA(pemChain string) (fmspc string, ca string, err error) {
 		ca = "processor"
 	}
 	return fmspc, ca, nil
-}
-
-// parsePEMCerts parses all DER certificates from a PEM chain.
-func parsePEMCerts(pemData []byte) [][]byte {
-	var certs [][]byte
-	rest := pemData
-	for {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			break
-		}
-		if block.Type == "CERTIFICATE" {
-			certs = append(certs, block.Bytes)
-		}
-	}
-	return certs
 }
 
 // tcbInfoResponse matches the JSON structure from PCCS.
@@ -288,19 +262,9 @@ func getCollateralForFMSPCImpl(client *http.Client, pccsURL, fmspc, ca string, f
 		}
 	}
 	if rootCACRL == nil {
-		// Fallback: extract CRL URL from root certificate in the issuer chain
-		certs := parsePEMCerts([]byte(qeIdentityIssuerChain))
-		if len(certs) == 0 {
-			return nil, fmt.Errorf("no certificates in QE identity issuer chain")
-		}
-		rootCertDER := certs[len(certs)-1]
-		crlURL, err := extractCRLURL(rootCertDER)
+		rootCACRL, err = httpGet(client, intelRootCACRLURL)
 		if err != nil {
-			return nil, fmt.Errorf("failed to extract CRL URL from root cert: %w", err)
-		}
-		rootCACRL, err = httpGet(client, crlURL)
-		if err != nil {
-			return nil, fmt.Errorf("failed to fetch root CA CRL from %s: %w", crlURL, err)
+			return nil, fmt.Errorf("failed to fetch root CA CRL: %w", err)
 		}
 	}
 

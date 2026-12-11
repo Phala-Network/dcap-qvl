@@ -22,6 +22,9 @@ const PHALA_PCCS_URL = 'https://pccs.phala.network';
 // Intel's official PCS URL
 const INTEL_PCS_URL = 'https://api.trustedservices.intel.com';
 
+// CRL distribution point of the Intel SGX Root CA
+const INTEL_ROOT_CA_CRL_URL = 'https://certificates.trustedservices.intel.com/IntelSGXRootCA.der';
+
 class PcsEndpoints {
     constructor(baseUrl, forSgx, fmspc, ca) {
         this.tee = forSgx ? 'sgx' : 'tdx';
@@ -325,21 +328,8 @@ async function getCollateralForFmspcImpl(pccsUrl, fmspc, ca, forSgx, options) {
         }
     }
 
-    // If not available, extract from certificate chain
     if (!rootCaCrl) {
-        const certs = utils.extractCerts(Buffer.from(qeIdentityIssuerChain));
-        if (certs.length === 0) {
-            throw new Error('No certificates found in QE identity issuer chain');
-        }
-
-        const rootCertDer = certs[certs.length - 1];
-        const crlUrl = utils.extractCrlUrl(rootCertDer);
-
-        if (!crlUrl) {
-            throw new Error('Could not find CRL distribution point in root certificate');
-        }
-
-        rootCaCrl = await httpGet(crlUrl, options);
+        rootCaCrl = await httpGet(INTEL_ROOT_CA_CRL_URL, options);
     }
 
     // Parse TCB info
