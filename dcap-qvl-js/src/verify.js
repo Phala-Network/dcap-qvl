@@ -91,10 +91,12 @@ function collateralBytes(collateral, field, encoding) {
     throw new Error(`Invalid collateral: ${field} must be a string or byte array`);
 }
 
+const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+
 function parseDateSecs(value, field) {
-    const ms = Date.parse(value);
-    if (Number.isNaN(ms)) {
-        throw new Error(`Invalid ${field}`);
+    const ms = RFC3339.test(value) ? Date.parse(value) : NaN;
+    if (!(ms >= 0)) {
+        throw new Error(`Failed to parse ${field}`);
     }
     return ms / 1000;
 }
@@ -185,10 +187,10 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
     tcbInfo.canonicalizeTcbLevels();
 
     // Check TCB info validity window
-    if (nowSecs < parseDateSecs(tcbInfo.issueDate, 'TCBInfo issue date')) {
+    if (nowSecs < parseDateSecs(tcbInfo.issueDate, 'TCB Info issue date')) {
         throw new Error('TCBInfo issue date is in the future');
     }
-    if (nowSecs > parseDateSecs(tcbInfo.nextUpdate, 'TCBInfo next update')) {
+    if (nowSecs > parseDateSecs(tcbInfo.nextUpdate, 'TCB Info next update')) {
         throw new Error('TCBInfo expired');
     }
 
