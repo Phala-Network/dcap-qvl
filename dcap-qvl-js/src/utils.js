@@ -137,11 +137,12 @@ function extractRawCerts(certChain) {
         certChain = Buffer.from(certChain);
     }
 
+    const pem = certChain.toString('utf-8');
     const certs = [];
     const pemRegex = /-----BEGIN CERTIFICATE-----\r?\n?([A-Za-z0-9+\/=\r\n]+)\r?\n?-----END CERTIFICATE-----/g;
     let match;
 
-    while ((match = pemRegex.exec(certChain.toString('utf-8'))) !== null) {
+    while ((match = pemRegex.exec(pem)) !== null) {
         const base64Cert = match[1].replace(/\r?\n/g, '');
         const derCert = Buffer.from(base64Cert, 'base64');
         certs.push(derCert);
@@ -550,6 +551,10 @@ function checkCertificateRevocation(certDer, issuerCertDer, parsedCrls, timeSecs
     }
 }
 
+// Same bound as the Rust verifier: Intel's DCAP chains carry at most an
+// intermediate CA and the root above the leaf.
+const MAX_INTERMEDIATE_CERTS = 4;
+
 function verifyCertificatePath(
     leafCertDer,
     intermediateCertsDer,
@@ -558,6 +563,9 @@ function verifyCertificatePath(
     trustAnchorDer,
     leafMustBeCa,
 ) {
+    if (intermediateCertsDer.length > MAX_INTERMEDIATE_CERTS) {
+        throw new Error(`Too many intermediate certificates: ${intermediateCertsDer.length}`);
+    }
     const trustAnchor = parseCertificateStrict(trustAnchorDer);
     const path = [leafCertDer, ...intermediateCertsDer].map(parseCertificateStrict);
     if (path.length === 0) {
