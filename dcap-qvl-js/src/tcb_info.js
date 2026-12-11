@@ -39,6 +39,22 @@ class TcbInfo {
         this.tdxModuleIdentities = tdxModuleIdentities || [];
     }
 
+    // Order levels like Intel QVL: SGX components, then PCESVN, then TDX
+    // components (TDX TCB Info only), highest first.
+    canonicalizeTcbLevels() {
+        const isTdx = this.version >= 3 && this.id === 'TDX';
+        const cmp = (a, b) => {
+            for (let i = 0; i < Math.min(a.length, b.length); i++) {
+                if (a[i].svn !== b[i].svn) return a[i].svn - b[i].svn;
+            }
+            return a.length - b.length;
+        };
+        this.tcbLevels.sort((a, b) =>
+            cmp(b.tcb.sgxtcbcomponents, a.tcb.sgxtcbcomponents)
+            || b.tcb.pcesvn - a.tcb.pcesvn
+            || (isTdx ? cmp(b.tcb.tdxtcbcomponents, a.tcb.tdxtcbcomponents) : 0));
+    }
+
     static fromJSON(json) {
         const obj = typeof json === 'string' ? JSON.parse(json) : json;
 
