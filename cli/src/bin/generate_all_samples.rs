@@ -183,7 +183,11 @@ fn create_tdx_report() -> TDReport10 {
 }
 
 fn generate_base_quote(version: u16, key_type: u16, debug: bool) -> Result<Vec<u8>> {
-    let header = create_sgx_header(version, key_type, 0);
+    generate_base_quote_with_header(create_sgx_header(version, key_type, 0), debug)
+}
+
+fn generate_base_quote_with_header(header: Header, debug: bool) -> Result<Vec<u8>> {
+    let version = header.version;
     let report = create_sgx_report(debug);
 
     // Load PCK certificate chain (PCK + Root CA)
@@ -655,6 +659,23 @@ fn update_qe_identity(collateral: &mut serde_json::Value, id: &str, version: u8)
         collateral["qe_identity"] = json!(new_qe_identity);
         collateral["qe_identity_signature"] = json!(hex::encode(qe_identity_signature));
     }
+    Ok(())
+}
+
+/// Applies `modify` to the signed JSON `field` of the collateral and re-signs it.
+fn resign_collateral_json(
+    collateral: &mut serde_json::Value,
+    field: &str,
+    modify: impl FnOnce(&mut serde_json::Value),
+) -> Result<()> {
+    let mut value: serde_json::Value =
+        serde_json::from_str(collateral[field].as_str().context("field")?)?;
+    modify(&mut value);
+    let json = serde_json::to_string(&value)?;
+    let key_pair = load_private_key(&format!("{}/tcb_signing.pkcs8.key", CERT_DIR))?;
+    collateral[format!("{field}_signature")] =
+        json!(hex::encode(sign_data(&key_pair, json.as_bytes())?));
+    collateral[field] = json!(json);
     Ok(())
 }
 
@@ -2547,6 +2568,92 @@ fn main() -> Result<()> {
             Ok(())
         })),
     });
+
+    // Category 14: Inputs every implementation must treat alike
+    println!("\nCategory 14: Cross-implementation consistency");
+    samples.push(TestSample {
+        name: "qe_auth_data_too_long".to_string(),
+        description: "QE auth data longer than 32 bytes".to_string(),
+        should_succeed: false,
+        expected_error: Some("Invalid QE auth data length".to_string()),
+        expected_status: None,
+        quote_generator: Box::new(|| {
+            // The QE report hash still covers the first 32 bytes, so a verifier
+            // that truncates the auth data would accept this quote.
+            let mut quote = Quote::parse(&generate_base_quote(3, 2, false)?)?;
+            if let AuthData::V3(auth_data) = &mut quote.auth_data {
+                auth_data.qe_auth_data = Data::<u16>::new(vec![0u8; 40]);
+            }
+            Ok(quote.encode())
+        }),
+        collateral_modifier: None,
+    });
+
+    samples.push(TestSample {
+        name: "unknown_qe_vendor_id".to_string(),
+        description: "Quote header with a non-Intel QE vendor ID".to_string(),
+        should_succeed: false,
+        expected_error: Some("Unknown QE vendor ID".to_string()),
+        expected_status: None,
+        quote_generator: Box::new(|| {
+            let mut header = create_sgx_header(3, 2, 0);
+            header.qe_vendor_id[0] ^= 1;
+            generate_base_quote_with_header(header, false)
+        }),
+        collateral_modifier: None,
+    });
+
+    samples.push(TestSample {
+        name: "tcb_levels_unsorted".to_string(),
+        description: "TCB levels listed lowest first are matched highest first".to_string(),
+        should_succeed: true,
+        expected_error: None,
+        expected_status: Some("OutOfDate"),
+        quote_generator: Box::new(|| generate_base_quote(3, 2, false)),
+        collateral_modifier: Some(Box::new(|collateral| {
+            resign_collateral_json(collateral, "tcb_info", |tcb| {
+                let level = |svns: &[u8], pcesvn: u16, status: &str| {
+                    json!({
+                        "tcb": { "sgxtcbcomponents": make_tcb_components(svns), "pcesvn": pcesvn },
+                        "tcbDate": "2024-01-01T00:00:00Z",
+                        "tcbStatus": status,
+                    })
+                };
+                // The PCK certificate carries CPUSVN 11,11,2,2,255,1 and PCESVN 13.
+                tcb["tcbLevels"] = json!([
+                    level(&[], 0, "UpToDate"),
+                    level(&[11, 11, 2, 2, 255, 1], 13, "OutOfDate"),
+                ]);
+            })
+        })),
+    });
+
+    for (field, name, error) in [
+        (
+            "tcb_info",
+            "tcb_next_update_not_rfc3339",
+            "Failed to parse TCB Info next update",
+        ),
+        (
+            "qe_identity",
+            "qe_identity_next_update_not_rfc3339",
+            "Failed to parse QE Identity next update",
+        ),
+    ] {
+        samples.push(TestSample {
+            name: name.to_string(),
+            description: format!("{field} nextUpdate is not an RFC 3339 date-time"),
+            should_succeed: false,
+            expected_error: Some(error.to_string()),
+            expected_status: None,
+            quote_generator: Box::new(|| generate_base_quote(3, 2, false)),
+            collateral_modifier: Some(Box::new(move |collateral| {
+                resign_collateral_json(collateral, field, |value| {
+                    value["nextUpdate"] = json!("2099-12-31");
+                })
+            })),
+        });
+    }
 
     // Write all samples
     println!("\n=== Writing samples to disk ===\n");

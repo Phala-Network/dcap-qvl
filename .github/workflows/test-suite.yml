@@ -66,3 +66,6 @@ jobs:
 
       - name: Run test suite
         run: ./test_suite.sh
+
+      - name: Run differential fuzzer
+        run: node tests/differential/fuzz.js --iterations 5000
