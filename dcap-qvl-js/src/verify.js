@@ -14,6 +14,8 @@ const {
     PCK_CERT_CHAIN,
     QE_HASH_DATA_BYTE_LEN,
     ATTESTATION_KEY_LEN,
+    AUTHENTICATION_DATA_LEN,
+    INTEL_QE_VENDOR_ID,
     ALLOWED_QUOTE_VERSIONS,
     ALLOWED_TEE_TYPES,
     TEE_TYPE_SGX,
@@ -78,6 +80,27 @@ function collateralJson(collateral, field) {
     return json;
 }
 
+function collateralBytes(collateral, field, encoding) {
+    const value = collateral[field];
+    if (typeof value === 'string') {
+        return Buffer.from(value, encoding);
+    }
+    if (Array.isArray(value) || value instanceof Uint8Array) {
+        return Buffer.from(value);
+    }
+    throw new Error(`Invalid collateral: ${field} must be a string or byte array`);
+}
+
+const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+
+function parseDateSecs(value, field) {
+    const ms = RFC3339.test(value) ? Date.parse(value) : NaN;
+    if (!(ms >= 0)) {
+        throw new Error(`Failed to parse ${field}`);
+    }
+    return ms / 1000;
+}
+
 function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false, allowServiceTd = false) {
     const now = new Date(nowSecs * 1000);
 
@@ -93,6 +116,9 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
     // Check quote version and TEE type
     if (!ALLOWED_QUOTE_VERSIONS.includes(quote.header.version)) {
         throw new Error('Unsupported DCAP quote version');
+    }
+    if (!Buffer.from(quote.header.qeVendorId).equals(Buffer.from(INTEL_QE_VENDOR_ID))) {
+        throw new Error('Unknown QE vendor ID');
     }
     if (!ALLOWED_TEE_TYPES.includes(quote.header.teeType)) {
         throw new Error('Unsupported DCAP TEE type');
@@ -110,22 +136,18 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
     }
 
     // Prepare CRLs (convert from hex if needed)
-    const rootCaCrl = typeof collateral.root_ca_crl === 'string'
-        ? Buffer.from(collateral.root_ca_crl, 'hex')
-        : Buffer.from(collateral.root_ca_crl);
-    const pckCrl = typeof collateral.pck_crl === 'string'
-        ? Buffer.from(collateral.pck_crl, 'hex')
-        : Buffer.from(collateral.pck_crl);
+    const rootCaCrl = collateralBytes(collateral, 'root_ca_crl', 'hex');
+    const pckCrl = collateralBytes(collateral, 'pck_crl', 'hex');
     const crls = utils.validateCollateralCrls(
         rootCaDer,
-        collateral.pck_crl_issuer_chain,
+        collateralBytes(collateral, 'pck_crl_issuer_chain', 'utf-8'),
         rootCaCrl,
         pckCrl,
         nowSecs,
     );
 
     // Verify TCB info certificate chain and signature
-    const tcbLeafCerts = utils.extractCerts(Buffer.from(collateral.tcb_info_issuer_chain));
+    const tcbLeafCerts = utils.extractCerts(collateralBytes(collateral, 'tcb_info_issuer_chain', 'utf-8'));
     if (tcbLeafCerts.length < 2) {
         throw new Error('Certificate chain is too short for TCB Info');
     }
@@ -143,9 +165,7 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
 
     // Verify TCB info signature
     const tcbInfoJson = collateralJson(collateral, 'tcb_info');
-    const tcbInfoSig = typeof collateral.tcb_info_signature === 'string'
-        ? Buffer.from(collateral.tcb_info_signature, 'hex')
-        : Buffer.from(collateral.tcb_info_signature);
+    const tcbInfoSig = collateralBytes(collateral, 'tcb_info_signature', 'hex');
     const tcbInfoSignatureDer = utils.encodeAsDer(tcbInfoSig);
     try {
         verifyEcdsaSignature(
@@ -164,19 +184,18 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
     } catch (e) {
         throw new Error('Failed to decode TcbInfo', { cause: e });
     }
+    tcbInfo.canonicalizeTcbLevels();
 
     // Check TCB info validity window
-    const issueDate = new Date(tcbInfo.issueDate);
-    if (nowSecs < issueDate.getTime() / 1000) {
+    if (nowSecs < parseDateSecs(tcbInfo.issueDate, 'TCB Info issue date')) {
         throw new Error('TCBInfo issue date is in the future');
     }
-    const nextUpdate = new Date(tcbInfo.nextUpdate);
-    if (nowSecs > nextUpdate.getTime() / 1000) {
+    if (nowSecs > parseDateSecs(tcbInfo.nextUpdate, 'TCB Info next update')) {
         throw new Error('TCBInfo expired');
     }
 
     // Verify QE Identity certificate chain
-    const qeIdCerts = utils.extractCerts(Buffer.from(collateral.qe_identity_issuer_chain));
+    const qeIdCerts = utils.extractCerts(collateralBytes(collateral, 'qe_identity_issuer_chain', 'utf-8'));
     if (qeIdCerts.length < 2) {
         throw new Error('Certificate chain is too short for QE Identity');
     }
@@ -194,9 +213,7 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
 
     // Verify QE Identity signature
     const qeIdentityJson = collateralJson(collateral, 'qe_identity');
-    const qeIdSig = typeof collateral.qe_identity_signature === 'string'
-        ? Buffer.from(collateral.qe_identity_signature, 'hex')
-        : Buffer.from(collateral.qe_identity_signature);
+    const qeIdSig = collateralBytes(collateral, 'qe_identity_signature', 'hex');
     const qeIdSignatureDer = utils.encodeAsDer(qeIdSig);
     try {
         verifyEcdsaSignature(
@@ -217,12 +234,10 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
     }
 
     // Check QE Identity validity window
-    const qeIssueDate = new Date(qeIdentity.issueDate);
-    if (nowSecs < qeIssueDate.getTime() / 1000) {
+    if (nowSecs < parseDateSecs(qeIdentity.issueDate, 'QE Identity issue date')) {
         throw new Error('QE Identity issue date is in the future');
     }
-    const qeIdentityNextUpdate = new Date(qeIdentity.nextUpdate);
-    if (nowSecs > qeIdentityNextUpdate.getTime() / 1000) {
+    if (nowSecs > parseDateSecs(qeIdentity.nextUpdate, 'QE Identity next update')) {
         throw new Error('QE Identity expired');
     }
 
@@ -238,9 +253,9 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
 
     // Extract PCK certificate chain - prefer collateral, fall back to quote
     let qeCertificationCerts;
-    if (collateral.pck_certificate_chain) {
+    if (collateral.pck_certificate_chain != null) {
         // Use certificate chain from collateral (supports cert_type 3/5)
-        qeCertificationCerts = utils.extractCerts(Buffer.from(collateral.pck_certificate_chain, 'utf-8'));
+        qeCertificationCerts = utils.extractCerts(collateralBytes(collateral, 'pck_certificate_chain', 'utf-8'));
         if (qeCertificationCerts.length === 0) {
             throw new Error('Failed to extract PCK certificates from collateral');
         }
@@ -249,7 +264,7 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
         if (certificationData.certType !== PCK_CERT_CHAIN) {
             throw new Error(`Unsupported DCAP PCK cert format: ${certificationData.certType}. Use get_collateral() to fetch PCK certificate.`);
         }
-        qeCertificationCerts = utils.extractCerts(certificationData.body);
+        qeCertificationCerts = utils.extractCerts(new TextDecoder('utf-8', { fatal: true }).decode(certificationData.body));
         if (qeCertificationCerts.length === 0) {
             throw new Error('Failed to extract PCK certificates from quote');
         }
@@ -296,6 +311,9 @@ function verifyImpl(rawQuote, collateral, nowSecs, rootCaDer, allowDebug = false
     const qeReport = EnclaveReport.decode(qeReportReader);
 
     // Verify QE hash
+    if (authData.qeAuthData.length !== AUTHENTICATION_DATA_LEN) {
+        throw new Error('Invalid QE auth data length');
+    }
     const qeHashData = Buffer.alloc(QE_HASH_DATA_BYTE_LEN);
     Buffer.from(authData.ecdsaAttestationKey).copy(qeHashData, 0);
     Buffer.from(authData.qeAuthData).copy(qeHashData, ATTESTATION_KEY_LEN);

@@ -147,6 +147,9 @@ function extractRawCerts(certChain) {
         const derCert = Buffer.from(base64Cert, 'base64');
         certs.push(derCert);
     }
+    if (certs.length !== pem.split('-----BEGIN CERTIFICATE-----').length - 1) {
+        throw new Error('Malformed PEM certificate');
+    }
 
     // Rust implementation returns empty vector if no certs found, it doesn't error here
     // The caller checks the length and errors if needed
