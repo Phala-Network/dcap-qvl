@@ -125,3 +125,19 @@ test('a matching positive revoked serial still revokes the certificate', () => {
         /Certificate is revoked/,
     );
 });
+
+test('rejects a chain with too many intermediates', () => {
+    const leaf = makeLeaf(intA, [0x13]);
+    assert.throws(
+        () => utils.verifyCertificateChain(
+            leaf, Array(5).fill(intACert), NOW_SECS, makeCrls(), rootCert),
+        /Too many intermediate certificates: 5/,
+    );
+});
+
+test('PEM extraction is linear in the number of blocks', () => {
+    const block = '-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n';
+    const start = Date.now();
+    assert.equal(utils.extractCerts(Buffer.from(block.repeat(40000))).length, 40000);
+    assert.ok(Date.now() - start < 1000);
+});
